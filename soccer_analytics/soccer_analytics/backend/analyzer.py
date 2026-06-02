@@ -316,10 +316,17 @@ class PassNetworkBuilder:
             key = (p['from_id'], p['to_id'])
             counts[key] += 1
             team_map[key] = p['team']
-        return [
-            {'from_id': k[0], 'to_id': k[1], 'count': v, 'team': team_map[k]}
-            for k, v in sorted(counts.items(), key=lambda x: -x[1])
-        ]
+        edges = []
+        for (fid, tid), count in sorted(counts.items(), key=lambda x: -x[1]):
+            edges.append({
+                'from_id': fid,
+                'to_id': tid,
+                'from': fid,
+                'to': tid,
+                'count': count,
+                'team': team_map.get((fid, tid), 0),
+            })
+        return edges
 
 
 # ─── Main Analyzer ────────────────────────────────────────────────────────────
@@ -365,8 +372,10 @@ class SoccerAnalyzer:
         return device
 
     def _load_model(self):
-        print(f"[INFO] Loading {self.model_name} on {self.device}...")
-        self.model = YOLO(self.model_name)
+        local = Path(__file__).parent / self.model_name
+        weights = str(local) if local.exists() else self.model_name
+        print(f"[INFO] Loading {weights} on {self.device}...")
+        self.model = YOLO(weights)
         print("[INFO] Model loaded.")
 
     def analyze_video(self, video_path: str, output_dir: str = "output",
@@ -479,12 +488,17 @@ class SoccerAnalyzer:
             # Demo mode: generate synthetic data
             return self._synthetic_frame(frame_idx, timestamp)
 
+        fh, fw = frame.shape[:2]
+        min_area = fw * fh * 0.0015  # ignore tiny detections (crowd noise)
+
         results = self.model.track(
-            frame, classes=[0, 32],  # 0=person, 32=sports ball
+            frame,
+            classes=[0, 32],  # person + sports ball (COCO)
             conf=self.confidence,
             device=self.device,
-            persist=True,   # ByteTrack
-            verbose=False
+            persist=True,
+            tracker="bytetrack.yaml",
+            verbose=False,
         )
 
         for r in results:
@@ -494,8 +508,12 @@ class SoccerAnalyzer:
                 cls = int(box.cls[0]) if box.cls is not None else -1
                 track_id = int(box.id[0]) if box.id is not None else -1
                 bbox = box.xyxy[0].tolist()
+                bw = bbox[2] - bbox[0]
+                bh = bbox[3] - bbox[1]
+                if bw * bh < min_area:
+                    continue
                 cx = (bbox[0] + bbox[2]) / 2
-                cy = bbox[3]  # Bottom center = feet position
+                cy = bbox[3]  # feet on ground
 
                 pitch_x, pitch_y = mapper.pixel_to_pitch(cx, cy)
 
@@ -580,23 +598,38 @@ class SoccerAnalyzer:
     def _finalize_stats(self, analysis, player_stats_map, movement,
                         heatmap, pass_net):
         """Compute final aggregate stats after processing all frames."""
+        pw, ph = analysis.pitch_width_m, analysis.pitch_height_m
+
         for pid, ps in player_stats_map.items():
+            if len(ps.frame_positions) < 15:
+                continue  # skip brief false tracks
+
             if ps.speeds:
                 ps.avg_speed = round(float(np.mean(ps.speeds)), 1)
             ps.max_speed = round(ps.max_speed, 1)
-            ps.total_distance = round(movement.total_distances[pid] / 1000, 2)  # → km
-            
-            # Infer position from average Y and X on pitch
+            ps.total_distance = round(movement.total_distances[pid] / 1000, 2)
+
             positions = ps.frame_positions
-            if positions:
-                avg_x = np.mean([p[1] for p in positions])
-                avg_y = np.mean([p[2] for p in positions])
-                ps.position_label = self._infer_position(avg_x, avg_y, ps.team_id)
-            
-            analysis.players[pid] = asdict(ps)
+            avg_x = float(np.mean([p[1] for p in positions]))
+            avg_y = float(np.mean([p[2] for p in positions]))
+            ps.position_label = self._infer_position(avg_x, avg_y, ps.team_id)
+
+            player_dict = asdict(ps)
+            last_x, last_y = positions[-1][1], positions[-1][2]
+            step = max(1, len(positions) // 120)
+            player_dict["pitch_x"] = round(last_x, 2)
+            player_dict["pitch_y"] = round(last_y, 2)
+            player_dict["pitch_x_norm"] = round(last_x / pw, 4)
+            player_dict["pitch_y_norm"] = round(last_y / ph, 4)
+            player_dict["trail"] = [
+                [round(p[1] / pw, 4), round(p[2] / ph, 4)]
+                for p in positions[::step]
+            ]
+            player_dict["pass_accuracy"] = ps.pass_accuracy
+            analysis.players[pid] = player_dict
 
         analysis.pass_network = pass_net.get_network()
-        
+
         for team_id in [0, 1]:
             analysis.heatmap_data[str(team_id)] = heatmap.get_normalized(team_id)
 

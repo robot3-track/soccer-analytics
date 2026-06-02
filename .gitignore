@@ -28,6 +28,13 @@ build/
 *.mp4
 *.zip
 
+# Node / Next.js (Vercel web app)
+node_modules/
+web/.next/
+web/out/
+web/.vercel
+web/.env.local
+
 # OS
 .DS_Store
 Thumbs.db
