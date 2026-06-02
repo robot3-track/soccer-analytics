@@ -1,0 +1,33 @@
+# IDE
+.idea/workspace.xml
+.idea/caches/
+.idea/shelf/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+*.egg-info/
+
+# Flutter / Dart
+.dart_tool/
+.packages
+build/
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# Gradle / Android
+.gradle/
+**/local.properties
+**/build/
+*.iml
+
+# Large local assets (keep videos/archives out of git)
+*.mp4
+*.zip
+
+# OS
+.DS_Store
+Thumbs.db
